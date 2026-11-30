@@ -8,7 +8,13 @@ management:
           - health
           - metrics
           - prometheus
+logging:
+  structured:
+    format:
+      console: logstash
 spring:
+  main:
+    banner-mode: LOG
   application:
     name: spring-observability
   h2:
