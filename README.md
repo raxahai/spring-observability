@@ -8,7 +8,7 @@ A practice Spring Boot service for exploring the three pillars of observability 
 | Pillar  | Stack                                      | Status        |
 |---------|---------------------------------------------|---------------|
 | Metrics | Micrometer → Prometheus → Grafana          | Implemented   |
-| Logs    | SLF4J/Logback → Loki (or Promtail) → Grafana | Not yet added |
+| Logs    | SLF4J/Logback → fluent-bit → Loki → Grafana | Implemented   |
 | Traces  | Micrometer Tracing (OTel bridge) → Tempo/Zipkin → Grafana | Not yet added |
 
 ## Metrics stack (implemented)
@@ -53,13 +53,67 @@ docker run --rm -p 3000:3000 grafana/grafana
 
 Grafana will be at `http://localhost:3000` (default login `admin`/`admin`).
 
-## Logs stack (planned)
+## Logs stack (implemented)
 
-Collect application logs (SLF4J/Logback, as already used in `UserController`)
-and ship them to **Loki** via Promtail or a Docker logging driver, then add
-Loki as a Grafana data source so logs can be correlated with the metrics
-dashboards above (e.g. filtering logs by time range selected on a metrics
-panel).
+**App → fluent-bit → Loki → Grafana**
+
+1. **App**: `logging.structured.format.console: logstash`
+   (`src/main/resources/application.yaml`) makes the app emit structured JSON
+   log lines (see the `logger.info(...)` calls in `OrderController`). To
+   simulate multiple nodes, run several instances on different ports and
+   redirect each one's stdout to its own file under `logs/`, e.g.:
+
+   ```bash
+   SERVER_PORT=9002 ./mvnw spring-boot:run > logs/node-1.log 2>&1 &
+   SERVER_PORT=9003 ./mvnw spring-boot:run > logs/node-2.log 2>&1 &
+   SERVER_PORT=9004 ./mvnw spring-boot:run > logs/node-3.log 2>&1 &
+   ```
+
+   `concurrent_requests.sh` then round-robins requests across those three
+   ports to generate traffic/logs for all nodes.
+
+2. **fluent-bit**: tails `logs/*.log`, parses each line as JSON, and forwards
+   it to Loki (`fluent-bit/fluent-bit.conf`). It runs as a container on the
+   same Docker network as Loki, with `logs/` bind-mounted to `/logs` and
+   `fluent-bit.conf` bind-mounted to `/fluent-bit/etc/fluent-bit.conf`.
+3. **Loki**: receives log streams from fluent-bit and stores them, labeled by
+   `job=spring-observability` and per-node `node`/`level` labels.
+4. **Grafana**: add Loki as a data source (`http://loki:3100` from inside the
+   `obs` network) to query and correlate logs with the metrics dashboards
+   above.
+
+### Running the logs stack locally
+
+Create a shared Docker network so Loki, fluent-bit, and Grafana can reach
+each other by container name:
+
+```bash
+docker network create obs
+```
+
+Run Loki with its default config:
+
+```bash
+docker run --rm -d --name loki --network obs -p 3100:3100 grafana/loki
+```
+
+Run fluent-bit, mounting its config and the app's log directory:
+
+```bash
+docker run --rm -d --name fluent-bit --network obs \
+  -v "$(pwd)/fluent-bit/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf" \
+  -v "$(pwd)/logs:/logs" \
+  fluent/fluent-bit
+```
+
+Run Grafana on the same network and add Loki (`http://loki:3100`) as a data
+source:
+
+```bash
+docker run --rm -d --name grafana --network obs -p 3000:3000 grafana/grafana
+```
+
+Grafana will be at `http://localhost:3000` (default login `admin`/`admin`).
 
 ## Traces stack (planned)
 
